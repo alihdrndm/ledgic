@@ -378,3 +378,145 @@ def test_property_pay_plus_hold_equals_total(
     if rec is not None and rec.pay_amount is not None and rec.hold_amount is not None:
         assert rec.pay_amount + rec.hold_amount == amount
         assert rec.confidence <= Decimal("0.95")
+
+
+def test_kg_invoice_matches_clean_against_lb_contract() -> None:
+    contract = ContractPrice(Decimal("3.68"), "4.2", date(2026, 3, 1), date(2026, 9, 30), "lb")
+    line = MatchLineInput.of(
+        1,
+        "Shrimp 16/20",
+        "45.36",
+        "8.11",
+        "367.87",
+        uom="kg",
+        po_unit_price="3.68",
+        po_qty="100",
+        grn_qty="100",
+        contract_prices=[contract],
+    )
+    m = match_invoice([line], invoice_date=INVOICE_DATE)
+    assert m.verdict == "clean"
+    assert m.is_clean
+    assert m.lines[0].verdict == "matched"
+    assert "45.36 kg" in m.lines[0].note and "100 lb" in m.lines[0].note
+
+
+def test_kg_invoice_price_variance_caught_after_conversion() -> None:
+    contract = ContractPrice(Decimal("3.68"), "4.2", date(2026, 3, 1), date(2026, 9, 30), "lb")
+    # 45.36 kg (~100 lb) billed at $9.00/kg (~$4.08/lb) instead of $3.68/lb contract price
+    line = MatchLineInput.of(
+        1,
+        "Shrimp 16/20",
+        "45.36",
+        "9.00",
+        "408.24",
+        uom="kg",
+        po_unit_price="3.68",
+        po_qty="100",
+        grn_qty="100",
+        contract_prices=[contract],
+    )
+    m = match_invoice([line], invoice_date=INVOICE_DATE)
+    assert m.verdict == "price_variance"
+    assert m.lines[0].verdict == "price_variance"
+    assert m.lines[0].expected_ext == Decimal("368.00")
+    assert m.lines[0].hold_amount == Decimal("40.24")
+    assert "45.36 kg" in m.lines[0].note and "100 lb" in m.lines[0].note
+
+
+def test_kg_invoice_matches_clean_against_lb_po_without_contract() -> None:
+    line = MatchLineInput.of(
+        1,
+        "Shrimp 16/20",
+        "45.36",
+        "8.11",
+        "367.87",
+        uom="kg",
+        po_uom="lb",
+        po_unit_price="3.68",
+        po_qty="100",
+        grn_qty="100",
+    )
+    m = match_invoice([line], invoice_date=INVOICE_DATE)
+    assert m.verdict == "clean"
+    lm = m.lines[0]
+    assert lm.verdict == "matched"
+    assert lm.uom_conversion is not None
+    assert lm.uom_conversion.from_uom == "kg" and lm.uom_conversion.to_uom == "lb"
+    assert lm.uom_conversion.converted_qty == Decimal("100.00")
+    assert "converted 45.36 kg → 100 lb ($8.11/kg → $3.6786/lb)" in lm.note
+
+
+def test_lb_and_oz_variants_against_po_uom() -> None:
+    lb_vs_kg = MatchLineInput.of(
+        1,
+        "Shrimp 16/20",
+        "100",
+        "3.68",
+        "368.00",
+        uom="lb",
+        po_uom="kg",
+        po_unit_price="8.11",
+        po_qty="45.36",
+        grn_qty="45.36",
+    )
+    oz_vs_lb = MatchLineInput.of(
+        2,
+        "Scallops",
+        "160",
+        "0.23",
+        "36.80",
+        uom="oz",
+        po_uom="lb",
+        po_unit_price="3.68",
+        po_qty="10",
+        grn_qty="10",
+    )
+    m = match_invoice([lb_vs_kg, oz_vs_lb], invoice_date=INVOICE_DATE)
+    assert m.verdict == "clean"
+    assert m.lines[0].uom_conversion is not None and m.lines[0].uom_conversion.to_uom == "kg"
+    assert m.lines[1].uom_conversion is not None and m.lines[1].uom_conversion.converted_qty == Decimal("10.00")
+
+
+def test_qty_over_receipt_hold_uses_converted_unit_price() -> None:
+    line = MatchLineInput.of(
+        1,
+        "Shrimp 16/20",
+        "45.36",
+        "8.11",
+        "367.87",
+        uom="kg",
+        po_uom="lb",
+        po_unit_price="3.68",
+        po_qty="100",
+        grn_qty="80",
+    )
+    m = match_invoice([line], invoice_date=INVOICE_DATE)
+    assert m.verdict == "qty_mismatch"
+    assert m.lines[0].verdict == "qty_over_receipt"
+    # 80 lb received * $3.6786/lb = $294.29 payable -> $367.87 - $294.29 = $73.58 held
+    assert m.lines[0].hold_amount == Decimal("73.58")
+
+
+def test_contract_uom_and_po_uom_differ_normalizes_each_check() -> None:
+    contract = ContractPrice(Decimal("3.68"), "4.2", date(2026, 3, 1), date(2026, 9, 30), "lb")
+    line = MatchLineInput.of(
+        1,
+        "Shrimp 16/20",
+        "45.36",
+        "8.11",
+        "367.87",
+        uom="kg",
+        po_uom="kg",
+        po_unit_price="8.11",
+        po_qty="45.36",
+        grn_qty="45.36",
+        contract_prices=[contract],
+    )
+    m = match_invoice([line], invoice_date=INVOICE_DATE)
+    assert m.verdict == "clean"
+    assert m.lines[0].expected_ext == Decimal("368.00")
+    assert m.lines[0].qty is not None and m.lines[0].qty.invoiced == Decimal("45.36")
+    assert m.lines[0].uom_conversion is not None and m.lines[0].uom_conversion.to_uom == "lb"
+
+

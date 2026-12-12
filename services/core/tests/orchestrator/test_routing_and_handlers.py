@@ -453,3 +453,96 @@ async def test_a_retryable_posting_failure_still_retries(monkeypatch: pytest.Mon
     )
     t = await handle(_ctx(), _run())
     assert t.kind == "retry"
+
+
+async def test_match_handler_passes_po_uom_and_records_conversion_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.orchestrator.handlers.match import handle
+    from app.repo import invoices as inv_repo
+    from app.repo import journal, master
+
+    captured: dict[str, Any] = {"audit": [], "match": None}
+
+    async def get_invoice(conn: Any, invoice_id: str) -> dict[str, Any]:
+        return {
+            "po_id": "po-1",
+            "po_number": "PO-1",
+            "vendor_id": "v-1",
+            "location_id": "loc-1",
+            "total": Decimal("367.87"),
+            "invoice_date": DAY,
+            "received_at": datetime(2026, 10, 14, 12, tzinfo=UTC),
+        }
+
+    async def get_lines(conn: Any, invoice_id: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "sid": "il-1",
+                "line_no": 1,
+                "description": "Shrimp 16/20",
+                "qty": Decimal("45.36"),
+                "uom": "kg",
+                "unit_price": Decimal("8.11"),
+                "amount": Decimal("367.87"),
+                "po_line_id": "pl-1",
+                "item_id": None,
+            }
+        ]
+
+    async def po_lines(conn: Any, po_id: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "pl-1",
+                "unit_price": Decimal("3.68"),
+                "qty": Decimal("100"),
+                "grn_qty": Decimal("100"),
+                "uom": "lb",
+            }
+        ]
+
+    async def invoiced_qty(conn: Any, po_id: str, invoice_id: str) -> dict[str, Any]:
+        return {}
+
+    async def get_vendor(conn: Any, vendor_id: str) -> dict[str, Any]:
+        return {"match_mode": "three_way"}
+
+    async def contract_prices(conn: Any, vendor_id: str, item_ids: list[str]) -> dict[str, Any]:
+        return {}
+
+    async def grn_numbers(conn: Any, po_id: str) -> list[str]:
+        return ["GRN-1"]
+
+    async def replace_match(conn: Any, **kw: Any) -> str:
+        captured["match"] = kw
+        return "mr-1"
+
+    async def update_invoice(conn: Any, invoice_id: str, **cols: Any) -> None:
+        return None
+
+    async def write_audit(conn: Any, **kw: Any) -> None:
+        captured["audit"].append(kw)
+
+    monkeypatch.setattr(inv_repo, "get_invoice", get_invoice)
+    monkeypatch.setattr(inv_repo, "lines", get_lines)
+    monkeypatch.setattr(inv_repo, "replace_match", replace_match)
+    monkeypatch.setattr(inv_repo, "update_invoice", update_invoice)
+    monkeypatch.setattr(master, "po_lines", po_lines)
+    monkeypatch.setattr(master, "invoiced_qty_by_po_line", invoiced_qty)
+    monkeypatch.setattr(master, "get_vendor", get_vendor)
+    monkeypatch.setattr(master, "contract_prices", contract_prices)
+    monkeypatch.setattr(master, "grn_numbers", grn_numbers)
+    monkeypatch.setattr(journal, "write_audit", write_audit)
+
+    ctx = _ctx()
+    ctx.policy = {"over_receipt_allowance": "0", "tolerance_pct": "0.02", "tolerance_abs": "25.00"}
+    run = _run()
+    run.context = {"paired_po": "po-1"}
+    t = await handle(ctx, run)
+    assert t.kind == "advance" and t.next_stage == Stage.POSTING
+    assert captured["match"]["header"]["verdict"] == "clean"
+    note = captured["match"]["line_rows"][0]["note"]
+    assert "converted 45.36 kg → 100 lb" in note
+    assert t.detail["uom_conversions"][0]["from_uom"] == "kg"
+    assert captured["audit"][0]["after"]["uom_conversions"][0]["to_uom"] == "lb"
+

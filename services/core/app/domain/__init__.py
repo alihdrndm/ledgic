@@ -30,11 +30,20 @@ from .match_engine import (
     match_line,
 )
 from .money import D, cents, fmt_money, fmt_pct, fmt_qty, fmt_unit_price
-from .pairing import LinePair, PairingResult, PairLine, pair_lines, uom_compatible
+from .pairing import LinePair, PairingResult, PairLine, pair_lines
 from .qty import QtyResult, qty_check
 from .recommend import PoCandidate, Recommendation, recommend, short_pay_confidence
 from .templates import NO_RECOMMENDATION, ReasonBullet
 from .tolerance import ToleranceResult, line_tolerance, tolerance_sentence
+from .uom import (
+    UomConversion,
+    can_convert_uom,
+    convert_qty,
+    convert_unit_price,
+    normalize_line_uom,
+    normalize_uom,
+    uom_compatible,
+)
 from .vendor_resolve import VendorRecord, VendorResolution, hash_tax_id, normalize_vendor_name, resolve_vendor
 
 __all__ = [
@@ -64,6 +73,7 @@ __all__ = [
     "ReasonBullet",
     "Recommendation",
     "ToleranceResult",
+    "UomConversion",
     "VendorRecord",
     "VendorResolution",
     "active_contract",
@@ -71,8 +81,11 @@ __all__ = [
     "best_match",
     "calibrate_fallback",
     "can_decide",
+    "can_convert_uom",
     "cents",
     "check_arithmetic",
+    "convert_qty",
+    "convert_unit_price",
     "cross_check_line",
     "cross_check_total",
     "doc_confidence",
@@ -89,6 +102,8 @@ __all__ = [
     "match_invoice",
     "match_line",
     "normalize_invoice_number",
+    "normalize_line_uom",
+    "normalize_uom",
     "normalize_vendor_name",
     "pair_lines",
     "predict_gl",

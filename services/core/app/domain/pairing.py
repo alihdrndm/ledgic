@@ -11,71 +11,10 @@ import numpy as np
 from rapidfuzz import fuzz, utils
 from scipy.optimize import linear_sum_assignment
 
+from .uom import normalize_uom as normalize_uom
+from .uom import uom_compatible
+
 PAIR_THRESHOLD = 0.6
-
-_UOM_ALIASES: dict[str, str] = {
-    "lb": "lb",
-    "lbs": "lb",
-    "pound": "lb",
-    "pounds": "lb",
-    "#": "lb",
-    "kg": "kg",
-    "kgs": "kg",
-    "kilo": "kg",
-    "kilogram": "kg",
-    "oz": "oz",
-    "ounce": "oz",
-    "cs": "cs",
-    "case": "cs",
-    "cases": "cs",
-    "ca": "cs",
-    "ea": "ea",
-    "each": "ea",
-    "unit": "ea",
-    "units": "ea",
-    "pc": "ea",
-    "pcs": "ea",
-    "piece": "ea",
-    "bag": "bag",
-    "bg": "bag",
-    "bags": "bag",
-    "bx": "box",
-    "box": "box",
-    "boxes": "box",
-    "dz": "dz",
-    "doz": "dz",
-    "dozen": "dz",
-    "gal": "gal",
-    "gallon": "gal",
-    "gallons": "gal",
-    "l": "l",
-    "lt": "l",
-    "liter": "l",
-    "litre": "l",
-    "hr": "hr",
-    "hour": "hr",
-    "hours": "hr",
-    "hrs": "hr",
-    "mo": "mo",
-    "month": "mo",
-}
-# Units that may legitimately be invoiced against one another (weight ↔ weight).
-_COMPATIBLE_GROUPS = ({"lb", "kg", "oz"},)
-
-
-def normalize_uom(uom: str | None) -> str | None:
-    if not uom:
-        return None
-    u = uom.strip().lower().rstrip(".")
-    return _UOM_ALIASES.get(u, u)
-
-
-def uom_compatible(a: str | None, b: str | None) -> bool:
-    """Unknown UoM on either side is compatible; otherwise equal after normalization or same group."""
-    na, nb = normalize_uom(a), normalize_uom(b)
-    if na is None or nb is None or na == nb:
-        return True
-    return any(na in g and nb in g for g in _COMPATIBLE_GROUPS)
 
 
 @dataclass(frozen=True)
