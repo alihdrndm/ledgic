@@ -85,6 +85,7 @@ async def handle(ctx: StageContext, run: RunRow) -> Transition:
                 contract_prices=tuple(cps.get(str(ln["item_id"]), ())) if ln["item_id"] else (),
                 invoice_line_id=ln["sid"],
                 po_line_id=str(pl["id"]) if pl else None,
+                po_uom=pl.get("uom") if pl else None,
             )
         )
     inv_date = inv["invoice_date"] or now.date()
@@ -139,16 +140,34 @@ async def handle(ctx: StageContext, run: RunRow) -> Transition:
     )
     grns = await master.grn_numbers(conn, po_id) if po_id else []
     ref = ", ".join([inv["po_number"] or "", *grns[-1:]]).strip(", ") if po_id else "no PO"
-    detail = {
+    conversions = [
+        {
+            "line_no": lm.line_no,
+            "from_uom": lm.uom_conversion.from_uom,
+            "to_uom": lm.uom_conversion.to_uom,
+            "original_qty": str(lm.uom_conversion.original_qty),
+            "converted_qty": str(lm.uom_conversion.converted_qty),
+            "original_unit_price": str(lm.uom_conversion.original_unit_price),
+            "converted_unit_price": str(lm.uom_conversion.converted_unit_price),
+        }
+        for lm in m.lines
+        if lm.uom_conversion is not None
+    ]
+    detail: dict[str, Any] = {
         "verdict": m.verdict,
         "lines_verified": m.lines_verified,
         "lines_total": m.lines_total,
         "amount_at_risk": m.amount_at_risk,
         "match_ms": duration,
     }
+    if conversions:
+        detail["uom_conversions"] = conversions
     ctx_patch = {"paired_po": po_id}
     if m.is_clean:
         await inv_repo.update_invoice(conn, run.invoice_id, status="matched")
+        matched_after: dict[str, Any] = {"verdict": "clean", "lines_verified": m.lines_verified}
+        if conversions:
+            matched_after["uom_conversions"] = conversions
         await journal.write_audit(
             conn,
             org_id=run.org_id,
@@ -157,7 +176,7 @@ async def handle(ctx: StageContext, run: RunRow) -> Transition:
             action="invoice.matched",
             entity_type="invoice",
             entity_id=run.invoice_id,
-            after={"verdict": "clean", "lines_verified": m.lines_verified},
+            after=matched_after,
             at=now,
         )
         return Transition.advance(
@@ -227,6 +246,22 @@ async def handle(ctx: StageContext, run: RunRow) -> Transition:
             reasons=reasons,
         )
     await inv_repo.update_invoice(conn, run.invoice_id, status="awaiting_decision")
+    exc_after: dict[str, Any] = {
+        "type": etype,
+        "reason": reason,
+        "amount_at_risk": at_risk,
+        "verdict": m.verdict,
+        "recommendation": {
+            "action": rec.action,
+            "pay_amount": rec.pay_amount,
+            "hold_amount": rec.hold_amount,
+            "confidence": rec.confidence,
+        }
+        if rec
+        else None,
+    }
+    if conversions:
+        exc_after["uom_conversions"] = conversions
     await journal.write_audit(
         conn,
         org_id=run.org_id,
@@ -235,20 +270,7 @@ async def handle(ctx: StageContext, run: RunRow) -> Transition:
         action="exception.opened",
         entity_type="exception",
         entity_id=exc_id,
-        after={
-            "type": etype,
-            "reason": reason,
-            "amount_at_risk": at_risk,
-            "verdict": m.verdict,
-            "recommendation": {
-                "action": rec.action,
-                "pay_amount": rec.pay_amount,
-                "hold_amount": rec.hold_amount,
-                "confidence": rec.confidence,
-            }
-            if rec
-            else None,
-        },
+        after=exc_after,
         at=now,
     )
     if at_risk > Decimal(pol["controller_notify_threshold"]):

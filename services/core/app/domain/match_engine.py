@@ -12,6 +12,7 @@ from decimal import Decimal
 from .money import ZERO, D, Numberish, cents, fmt_qty, quantize
 from .qty import MatchMode, QtyResult, qty_check
 from .tolerance import DEFAULT_ABS, DEFAULT_PCT, ToleranceResult, line_tolerance, tolerance_sentence
+from .uom import UomConversion, can_convert_uom, convert_qty, normalize_line_uom, normalize_uom
 
 FAILURE_TO_EXCEPTION = {"price": "price_variance", "qty": "qty_mismatch", "unmatched": "unmatched_line"}
 _WORD = re.compile(r"[\w][\w\-/]*")
@@ -58,6 +59,7 @@ class MatchLineInput:
     contract_prices: tuple[ContractPrice, ...] = ()
     invoice_line_id: str | None = None
     po_line_id: str | None = None
+    po_uom: str | None = None
 
     @classmethod
     def of(
@@ -111,6 +113,7 @@ class LineMatch:
     reason: str | None
     invoice_line_id: str | None = None
     po_line_id: str | None = None
+    uom_conversion: UomConversion | None = None
 
     @property
     def expected_ext(self) -> Decimal | None:
@@ -198,13 +201,30 @@ def match_line(
     contract = active_contract(line.contract_prices, invoice_date)
     if contract is not None:
         expected_unit, source = contract.unit_price, "contract"
+        price_uom = contract.uom or line.po_uom
     elif line.po_unit_price is not None:
         expected_unit, source = line.po_unit_price, "po"
+        price_uom = line.po_uom
     else:  # paired by qty only with no price reference: bill at invoice price
         expected_unit, source = line.unit_price, "po"
-    tol = line_tolerance(expected_unit, line.qty, line.amount, pct, abs_amount)
+        price_uom = line.po_uom
+    qty_uom = line.po_uom or (contract.uom if contract is not None else None)
+
+    inv_qty_price, inv_unit_price, price_conv = normalize_line_uom(
+        line.qty, line.unit_price, line.uom, price_uom
+    )
+    if normalize_uom(qty_uom) == normalize_uom(price_uom):
+        inv_qty_check, inv_unit_check, qty_conv = inv_qty_price, inv_unit_price, price_conv
+    else:
+        inv_qty_check, inv_unit_check, qty_conv = normalize_line_uom(
+            line.qty, line.unit_price, line.uom, qty_uom
+        )
+    if contract is None and line.po_unit_price is None:
+        expected_unit = inv_unit_price
+
+    tol = line_tolerance(expected_unit, inv_qty_price, line.amount, pct, abs_amount)
     q = qty_check(
-        line.qty, line.grn_qty, line.po_qty, over_receipt_allowance, match_mode, line.prior_invoiced_qty
+        inv_qty_check, line.grn_qty, line.po_qty, over_receipt_allowance, match_mode, line.prior_invoiced_qty
     )
 
     failures: set[str] = set()
@@ -224,8 +244,20 @@ def match_line(
 
     hold = ZERO
     if failures:
-        pay_qty = q.payable_qty if "qty" in failures else line.qty
-        pay_unit = expected_unit if "price" in failures else line.unit_price
+        if "price" in failures:
+            if "qty" in failures:
+                if normalize_uom(qty_uom) != normalize_uom(price_uom) and can_convert_uom(
+                    qty_uom, price_uom
+                ):
+                    pay_qty = quantize(convert_qty(q.payable_qty, qty_uom, price_uom), 2)
+                else:
+                    pay_qty = q.payable_qty
+            else:
+                pay_qty = inv_qty_price
+            pay_unit = expected_unit
+        else:
+            pay_qty = q.payable_qty
+            pay_unit = inv_unit_check
         hold = max(ZERO, cents(line.amount - cents(pay_qty * pay_unit)))
 
     reason: str | None = None
@@ -239,6 +271,13 @@ def match_line(
     elif q.over_order:
         reason = f"{short} invoiced {fmt_qty(q.invoiced)}, ordered {fmt_qty(q.ordered or ZERO)}{_billed(q)}"
 
+    conv = price_conv or qty_conv
+    note = q.note
+    if price_conv is not None and qty_conv is not None and price_conv != qty_conv:
+        note = f"{q.note} · {price_conv.summary} · {qty_conv.summary}"
+    elif conv is not None:
+        note = f"{q.note} · {conv.summary}"
+
     return LineMatch(
         line.line_no,
         line.description,
@@ -250,10 +289,11 @@ def match_line(
         tol,
         q,
         hold,
-        q.note,
+        note,
         reason,
         line.invoice_line_id,
         line.po_line_id,
+        conv,
     )
 
 
